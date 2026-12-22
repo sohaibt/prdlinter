@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { validatePdfBytes } from "@/lib/pdf-validation";
 
 export const runtime = "nodejs";
 
@@ -41,6 +42,13 @@ export async function POST(request: NextRequest) {
 
     const buffer = await file.arrayBuffer();
     const uint8 = new Uint8Array(buffer);
+    const validation = validatePdfBytes(uint8);
+    if (!validation.ok) {
+      return NextResponse.json(
+        { error: validation.error },
+        { status: validation.status }
+      );
+    }
 
     // Pre-load the worker into globalThis so pdfjs-dist uses it inline
     // instead of trying to dynamically import a worker file (which fails in

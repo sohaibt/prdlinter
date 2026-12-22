@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenAI } from "@google/genai";
 import { PERSONA_PROMPTS, type PersonaId } from "./personas";
 
 export type Provider = "groq" | "anthropic" | "openai" | "gemini";
@@ -40,10 +40,104 @@ export interface AnalysisResult {
   annotations?: InlineAnnotation[];
 }
 
-function parseJsonResponse(text: string): AnalysisResult {
-  // Strip markdown fences if the model wrapped the response
-  const cleaned = text.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
-  return JSON.parse(cleaned);
+function stripMarkdownFences(text: string): string {
+  return text.replace(/```(?:json)?\s*/gi, "").replace(/```/g, "").trim();
+}
+
+function extractOutermostJsonObject(text: string): string {
+  const start = text.indexOf("{");
+  if (start === -1) {
+    throw new Error("Model response did not contain a JSON object");
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+
+  throw new Error("Model response contained an unbalanced JSON object");
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function assertAnalysisResult(value: unknown): asserts value is AnalysisResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Model response JSON must be an object");
+  }
+
+  const result = value as Record<string, unknown>;
+  if (!isFiniteNumber(result.overall_score)) {
+    throw new Error("Model response is missing a finite overall_score");
+  }
+  if (typeof result.overall_verdict !== "string") {
+    throw new Error("Model response is missing overall_verdict");
+  }
+  if (!Array.isArray(result.dimensions) || result.dimensions.length === 0) {
+    throw new Error("Model response is missing a non-empty dimensions array");
+  }
+
+  result.dimensions.forEach((dimension, index) => {
+    if (!dimension || typeof dimension !== "object" || Array.isArray(dimension)) {
+      throw new Error(`Dimension ${index} must be an object`);
+    }
+    const dim = dimension as Record<string, unknown>;
+    if (typeof dim.name !== "string" || dim.name.length === 0) {
+      throw new Error(`Dimension ${index} is missing name`);
+    }
+    if (!isFiniteNumber(dim.score)) {
+      throw new Error(`Dimension ${index} is missing a finite score`);
+    }
+    if (typeof dim.status !== "string" || dim.status.length === 0) {
+      throw new Error(`Dimension ${index} is missing status`);
+    }
+    if (!Array.isArray(dim.issues)) {
+      throw new Error(`Dimension ${index} is missing an issues array`);
+    }
+    if (!Array.isArray(dim.suggestions)) {
+      throw new Error(`Dimension ${index} is missing a suggestions array`);
+    }
+  });
+}
+
+export function parseJsonResponse(text: string): AnalysisResult {
+  const unfenced = stripMarkdownFences(text);
+  const jsonText = extractOutermostJsonObject(unfenced);
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "invalid JSON";
+    throw new Error(`Model response was not valid JSON: ${detail}`);
+  }
+
+  assertAnalysisResult(parsed);
+  return parsed;
 }
 
 export async function analyzePRD(
@@ -100,7 +194,7 @@ async function analyzeWithAnthropic(
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set in .env");
 
-  const model = process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5-20250514";
+  const model = process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5-20250929";
   const client = new Anthropic({ apiKey });
   const message = await client.messages.create({
     model,
@@ -128,7 +222,7 @@ async function analyzeWithOpenAI(
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not set in .env");
 
-  const model = process.env.OPENAI_MODEL || "gpt-4o";
+  const model = process.env.OPENAI_MODEL || "gpt-4.1";
   const client = new OpenAI({ apiKey });
   const response = await client.chat.completions.create({
     model,
@@ -151,25 +245,18 @@ async function analyzeWithGemini(
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error("GEMINI_API_KEY is not set in .env");
 
-  const modelName = process.env.GEMINI_MODEL || "gemini-1.5-pro";
-  const genAI = new GoogleGenerativeAI(apiKey);
-  const model = genAI.getGenerativeModel({ model: modelName });
-
-  const result = await model.generateContent({
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            text: `${systemPrompt}\n\nAnalyze the following PRD:\n\n${prdText}`,
-          },
-        ],
-      },
-    ],
-    generationConfig: { temperature: 0.2 },
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-pro";
+  const ai = new GoogleGenAI({ apiKey });
+  const response = await ai.models.generateContent({
+    model,
+    contents: `Analyze the following PRD:\n\n${prdText}`,
+    config: {
+      systemInstruction: systemPrompt,
+      temperature: 0.2,
+    },
   });
 
-  const text = result.response.text();
+  const text = response.text;
   if (!text) throw new Error("No response from Gemini");
   return parseJsonResponse(text);
 }

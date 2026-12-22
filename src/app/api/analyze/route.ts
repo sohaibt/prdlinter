@@ -3,8 +3,17 @@ import { analyzePRD, type Provider } from "@/lib/llm";
 import { PERSONA_PROMPTS, type PersonaId } from "@/lib/personas";
 
 export async function POST(request: NextRequest) {
+  let body: unknown;
   try {
-    const body = await request.json();
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body" },
+      { status: 400 }
+    );
+  }
+
+  try {
     const { text, provider, persona } = body as {
       text: string;
       provider: Provider;
@@ -20,7 +29,10 @@ export async function POST(request: NextRequest) {
 
     if (!["groq", "anthropic", "openai", "gemini"].includes(provider)) {
       return NextResponse.json(
-        { error: "Invalid provider. Must be one of: anthropic, openai, gemini" },
+        {
+          error:
+            "Invalid provider. Must be one of: groq, anthropic, openai, gemini",
+        },
         { status: 400 }
       );
     }

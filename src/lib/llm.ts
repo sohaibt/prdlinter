@@ -85,7 +85,7 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function assertAnalysisResult(value: unknown): asserts value is AnalysisResult {
+export function assertAnalysisResult(value: unknown): asserts value is AnalysisResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Model response JSON must be an object");
   }
